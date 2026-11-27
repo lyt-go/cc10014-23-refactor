@@ -94,7 +94,8 @@ class BaseModuleService:
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
 
-        # 跨模块前置校验
+        # 跨模块前置校验（校验失败不标记幂等，便于调用方修正后重试，
+        # 也保证被业务规则拒绝的操作每次都返回明确的拒绝原因）
         passed, reason = self.cross_module_verify(entry_id, action, entry)
         if not passed:
             return None, reason
@@ -112,7 +113,7 @@ class BaseModuleService:
             # 执行跨模块副作用
             self.cross_module_effect(entry_id, action, entry)
 
-            # 标记幂等
+            # 标记幂等：仅在动作真正执行成功后标记，拒绝/中断不会留下幂等痕迹
             store.mark_idempotent(self.MODULE, entry_id, action)
             return entry, f"{self.ENTITY}已{action}"
         finally:

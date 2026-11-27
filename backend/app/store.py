@@ -14,10 +14,21 @@ from app.seed import SEED_ROWS
 class Store:
     _lock = threading.RLock()
 
+    # 内部支撑表（归档台账、交接清单、待续补写），不属于 18 个业务模块，
+    # 不参与模块统计、概览与通用资源路由。
+    INTERNAL_TABLES = (
+        "restoration_log_archive_ledger",
+        "restoration_log_handover",
+        "restoration_log_pending_rewrite",
+    )
+
     def __init__(self) -> None:
         self._tables: dict[str, list[dict[str, Any]]] = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        # 内部支撑表
+        for table in self.INTERNAL_TABLES:
+            self._tables[table] = []
         # 幂等追踪：{(module, entry_id, action, idempotency_key): timestamp}
         self._idempotent_log: dict[tuple, float] = {}
         # 跨模块锁：{resource_key: thread_id}  用于并发场景 tolerance
@@ -25,7 +36,7 @@ class Store:
 
     # ── 基础访问 ──
     def module_names(self) -> list[str]:
-        return sorted(self._tables)
+        return sorted(name for name in self._tables if name not in self.INTERNAL_TABLES)
 
     def rows(self, module: str) -> list[dict[str, Any]]:
         return self._tables.setdefault(module, [])

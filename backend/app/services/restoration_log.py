@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.log_handover import SEALED_STATUS, log_handover_service
 from app.store import store
 
 
@@ -26,6 +27,20 @@ class RestorationLogService(BaseModuleService):
             ws_rows = store.query_by_field("work_sequence", "工序名称", process)
             if ws_rows and all(r.get("status") not in ("已发布", "施工中", "已完成") for r in ws_rows):
                 return False, f"关联工序「{process}」状态不允许提交日志"
+            # 上一个作业班次已封存时，迟到补写必须明确拒绝：登记待续补写，
+            # 原内容原样保留，可从该日志继续办理。未办妥（封存未办成）不拦截。
+            handover = next(
+                (h for h in log_handover_service.handover_checklist(process)
+                 if h.get("工序名称", "") == process),
+                None,
+            )
+            if handover and handover.get("封存状态") == SEALED_STATUS:
+                reason = (
+                    f"工序「{process}」的上一个作业班次已封存（交接清单#{handover.get('id')}），"
+                    "迟到日志不能并入本次封存；原内容已登记为待续补写，可从该日志继续办理"
+                )
+                log_handover_service.register_pending_rewrite(entry, reason=reason)
+                return False, reason
         if action == "审核通过":
             process = entry.get("对应工序", "")
             # 如果日志提到材料用量，对应材料核验单需已签认
@@ -43,6 +58,15 @@ class RestorationLogService(BaseModuleService):
         self, entry_id: int, action: str, entry: dict[str, Any]
     ) -> list[dict]:
         effects = []
+        if action == "提交日志":
+            process = entry.get("对应工序", "")
+            # 若该工序已存在交接清单（完成/验收曾触发归档），从日志继续提交成功后
+            # 重新收口：本次补写办成则并入封存证据；从未建过清单的工序保持原行为。
+            result = log_handover_service.re_archive_from_log_submission(process, entry_id)
+            if result is not None:
+                effects.extend(result["本次归档日志"])
+                if result.get("交接记录"):
+                    effects.append(dict(result["交接记录"]))
         if action == "审核通过":
             process = entry.get("对应工序", "")
             # 日志审核通过后联动排期执行中

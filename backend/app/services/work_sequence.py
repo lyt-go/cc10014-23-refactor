@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.log_handover import log_handover_service
 from app.store import store
 
 
@@ -67,13 +68,12 @@ class WorkSequenceService(BaseModuleService):
                     if sched.get("status") == "执行中":
                         sched["里程碑节点"] = f"{process_name}已完成"
                         effects.append(dict(sched))
-            # 联动更新修缮日志中关联日志
-            for log in store.rows("restoration_log"):
-                if log.get("对应工序", "") == process_name:
-                    if log.get("status") in ("已审核", "已填写"):
-                        log["status"] = "已归档"
-                        log["pending"] = False
-                        effects.append(dict(log))
+            # 联动更新修缮日志中关联日志：仅归档已审核或已填写的日志。
+            # 归档处理收拢到统一的日志归档/交接服务，既有归档范围与输出保持不变。
+            archive_result = log_handover_service.archive_process_logs(
+                process_name, source="完成工序", source_id=entry_id
+            )
+            effects.extend(archive_result["本次归档日志"])
         return effects
 
     def domain_snapshot(self) -> dict[str, Any]:

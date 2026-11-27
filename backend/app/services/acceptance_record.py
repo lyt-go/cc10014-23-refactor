@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.log_handover import log_handover_service
 from app.store import store
 
 
@@ -48,12 +49,12 @@ class AcceptanceRecordService(BaseModuleService):
                     ws_row["pending"] = False
                     effects.append(dict(ws_row))
 
-            # 2. 联动修缮日志归档
-            for log in store.rows("restoration_log"):
-                if log.get("对应工序", "") == process:
-                    log["status"] = "已归档"
-                    log["pending"] = False
-                    effects.append(dict(log))
+            # 2. 联动修缮日志归档：按验收工序归档对应日志（仅已审核/已填写），
+            #    其他工序不受影响。归档处理收拢到统一的日志归档/交接服务。
+            archive_result = log_handover_service.archive_process_logs(
+                process, source="签署验收", source_id=entry_id
+            )
+            effects.extend(archive_result["本次归档日志"])
 
             # 3. 联动施工排期里程碑更新
             for sched in store.rows("construction_schedule"):
@@ -61,24 +62,29 @@ class AcceptanceRecordService(BaseModuleService):
                     sched["里程碑节点"] = f"{process}-验收已签署"
                     effects.append(dict(sched))
 
-            # 4. 触发档案归档（自动创建归档条目）
+            # 4. 触发档案归档（自动创建归档条目，重试不重复创建）
             arch_rows = store.rows("archive_mgmt")
-            new_arch = {
-                "id": max((int(r.get("id", 0)) for r in arch_rows), default=0) + 1,
-                "档案名称": f"{process}-验收报告",
-                "档案类别": "验收档案",
-                "形成日期": entry.get("验收日期", ""),
-                "保管期限": "永久",
-                "密级等级": "内部",
-                "归档人": entry.get("验收人", ""),
-                "归档状态": "待整理",
-                "备注说明": f"验收签署#{entry_id}自动触发",
-                "status": "待整理",
-                "pending": True,
-                "abnormal": False,
-            }
-            arch_rows.append(new_arch)
-            effects.append(new_arch)
+            already_archived = any(
+                r.get("关联验收id") == entry_id for r in arch_rows
+            )
+            if not already_archived:
+                new_arch = {
+                    "id": max((int(r.get("id", 0)) for r in arch_rows), default=0) + 1,
+                    "档案名称": f"{process}-验收报告",
+                    "档案类别": "验收档案",
+                    "形成日期": entry.get("验收日期", ""),
+                    "保管期限": "永久",
+                    "密级等级": "内部",
+                    "归档人": entry.get("验收人", ""),
+                    "归档状态": "待整理",
+                    "备注说明": f"验收签署#{entry_id}自动触发",
+                    "关联验收id": entry_id,
+                    "status": "待整理",
+                    "pending": True,
+                    "abnormal": False,
+                }
+                arch_rows.append(new_arch)
+                effects.append(new_arch)
 
             # 5. 更新竣工总结质量评定
             for summary in store.rows("completion_summary"):
